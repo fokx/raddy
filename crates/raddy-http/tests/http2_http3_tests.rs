@@ -13,7 +13,7 @@ use raddy_tls::storage::parse_certified_key;
 use std::sync::Arc;
 
 fn setup_test_server_instance(route_body: &str) -> (HttpServerInstance, LocalCa) {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    raddy_tls::install_default_crypto_provider();
 
     let ca = LocalCa::new().expect("Failed to create LocalCa");
     let (cert_pem, key_pem) = ca
@@ -28,9 +28,12 @@ fn setup_test_server_instance(route_body: &str) -> (HttpServerInstance, LocalCa)
     sni_resolver.insert("127.0.0.1", certified_key.clone());
     sni_resolver.set_default(certified_key);
 
-    let mut server_config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_cert_resolver(sni_resolver);
+    let mut server_config =
+        rustls::ServerConfig::builder_with_provider(raddy_tls::default_pq_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(sni_resolver);
     server_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
     let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config.clone()));
@@ -152,9 +155,12 @@ async fn test_http3_quic_end_to_end_and_graceful_shutdown() {
         root_store.add(c).unwrap();
     }
 
-    let mut client_tls_cfg = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let mut client_tls_cfg =
+        rustls::ClientConfig::builder_with_provider(raddy_tls::default_pq_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
     client_tls_cfg.alpn_protocols = vec![b"h3".to_vec()];
 
     let quic_client_crypto = Arc::new(QuicClientConfig::try_from(client_tls_cfg).unwrap());

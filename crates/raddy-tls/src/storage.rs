@@ -416,8 +416,8 @@ pub fn parse_certified_key(cert_pem: &str, key_pem: &str) -> Result<Arc<Certifie
         .map_err(|e| TlsError::Certificate(format!("Failed to parse private key PEM: {}", e)))?
         .ok_or_else(|| TlsError::Certificate("No private key found in PEM".into()))?;
 
-    // 3. Create signing key using rustls default crypto provider
-    let signing_key = rustls::crypto::aws_lc_rs::default_provider()
+    // 3. Create signing key using Raddy's default PQ crypto provider
+    let signing_key = crate::crypto::default_crypto_provider()
         .key_provider
         .load_private_key(key_der)
         .map_err(|e| TlsError::Certificate(format!("Failed to load signing key: {}", e)))?;

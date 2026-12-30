@@ -227,6 +227,22 @@ impl Default for HttpTransport {
     }
 }
 
+/// Returns an `aws-lc-rs` `CryptoProvider` with Post-Quantum hybrid ML-KEM
+/// key exchange groups prioritized and classical ECDHE fallbacks.
+pub(crate) fn pq_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    use rustls::crypto::aws_lc_rs::{self, kx_group};
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        kx_group::X25519MLKEM768,
+        kx_group::SECP256R1MLKEM768,
+        kx_group::SECP384R1MLKEM1024,
+        kx_group::X25519,
+        kx_group::SECP256R1,
+        kx_group::SECP384R1,
+    ];
+    Arc::new(provider)
+}
+
 impl HttpTransport {
     pub fn new() -> Self {
         Self::default()
@@ -242,8 +258,15 @@ impl HttpTransport {
             return Ok(conn.clone());
         }
 
+        let builder = rustls::ClientConfig::builder_with_provider(pq_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| ProxyError::Transport {
+                upstream: String::new(),
+                message: format!("Failed to configure TLS protocol versions: {}", e),
+            })?;
+
         let client_config = if self.tls_insecure_skip_verify {
-            let mut cfg = rustls::ClientConfig::builder()
+            let mut cfg = builder
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoVerifyServerCert))
                 .with_no_client_auth();
@@ -259,7 +282,7 @@ impl HttpTransport {
                 root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             }
 
-            let mut cfg = rustls::ClientConfig::builder()
+            let mut cfg = builder
                 .with_root_certificates(root_store)
                 .with_no_client_auth();
             cfg.alpn_protocols = vec![b"http/1.1".to_vec()];

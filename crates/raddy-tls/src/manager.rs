@@ -185,9 +185,30 @@ impl TlsManager {
         Ok(())
     }
 
-    /// Builds a rustls ServerConfig configured with the SniResolver and ALPN (h2, http/1.1).
-    pub fn build_server_config(&self) -> Result<Arc<ServerConfig>> {
-        let mut config = ServerConfig::builder()
+    /// Builds a rustls ServerConfig configured with the SniResolver, ALPN (h2, http/1.1, acme-tls/1),
+    /// and optional `TlsConnectionPolicy` overrides (`curves`, `protocol_min`, `protocol_max`).
+    /// By default, Post-Quantum hybrid ML-KEM key exchange groups are prioritized.
+    pub fn build_server_config_for_policies(
+        &self,
+        policies: Option<&[raddy_core::config::TlsConnectionPolicy]>,
+    ) -> Result<Arc<ServerConfig>> {
+        let curves = policies.and_then(|pols| {
+            pols.iter()
+                .find_map(|p| p.curves.as_deref().filter(|c| !c.is_empty()))
+        });
+        let protocol_min =
+            policies.and_then(|pols| pols.iter().find_map(|p| p.protocol_min.as_deref()));
+        let protocol_max =
+            policies.and_then(|pols| pols.iter().find_map(|p| p.protocol_max.as_deref()));
+
+        let provider = match curves {
+            Some(c) => crate::crypto::crypto_provider_for_curves(c)?,
+            None => crate::crypto::default_pq_crypto_provider(),
+        };
+        let versions = crate::crypto::resolve_protocol_versions(protocol_min, protocol_max)?;
+
+        let mut config = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&versions)?
             .with_no_client_auth()
             .with_cert_resolver(self.sni_resolver.clone());
 
@@ -197,10 +218,23 @@ impl TlsManager {
         Ok(Arc::new(config))
     }
 
+    /// Builds a rustls ServerConfig configured with the SniResolver and ALPN (h2, http/1.1).
+    pub fn build_server_config(&self) -> Result<Arc<ServerConfig>> {
+        self.build_server_config_for_policies(None)
+    }
+
+    /// Creates a tokio-rustls TlsAcceptor applying optional `TlsConnectionPolicy` overrides.
+    pub fn build_tls_acceptor_for_policies(
+        &self,
+        policies: Option<&[raddy_core::config::TlsConnectionPolicy]>,
+    ) -> Result<TlsAcceptor> {
+        let cfg = self.build_server_config_for_policies(policies)?;
+        Ok(TlsAcceptor::from(cfg))
+    }
+
     /// Creates a tokio-rustls TlsAcceptor.
     pub fn build_tls_acceptor(&self) -> Result<TlsAcceptor> {
-        let cfg = self.build_server_config()?;
-        Ok(TlsAcceptor::from(cfg))
+        self.build_tls_acceptor_for_policies(None)
     }
 }
 

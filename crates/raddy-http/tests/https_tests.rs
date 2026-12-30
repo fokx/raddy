@@ -27,9 +27,12 @@ async fn test_live_https_server_with_tls_handshake() {
     sni_resolver.insert("127.0.0.1", certified_key.clone());
     sni_resolver.set_default(certified_key);
 
-    let mut server_config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_cert_resolver(sni_resolver);
+    let mut server_config =
+        rustls::ServerConfig::builder_with_provider(raddy_tls::default_pq_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(sni_resolver);
     server_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
     let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
@@ -72,9 +75,12 @@ async fn test_live_https_server_with_tls_handshake() {
         root_store.add(c).unwrap();
     }
 
-    let client_config = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let client_config =
+        rustls::ClientConfig::builder_with_provider(raddy_tls::default_pq_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
 
     let connector = TlsConnector::from(Arc::new(client_config));
 

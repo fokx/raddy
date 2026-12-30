@@ -263,8 +263,15 @@ pub async fn dial_via_upstream(
     // Connect via HTTP/HTTPS CONNECT
     let mut stream: BoxedStream = if upstream.scheme == "https" {
         let is_local = is_localhost(&upstream.host);
+        let builder =
+            rustls::ClientConfig::builder_with_provider(crate::transport::pq_crypto_provider())
+                .with_safe_default_protocol_versions()
+                .map_err(|e| ProxyError::Transport {
+                    upstream: ups_addr.clone(),
+                    message: format!("Failed to configure TLS protocol versions: {}", e),
+                })?;
         let client_config = if is_local {
-            rustls::ClientConfig::builder()
+            builder
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoVerifyServerCert))
                 .with_no_client_auth()
@@ -274,7 +281,7 @@ pub async fn dial_via_upstream(
             for cert in native_certs.certs {
                 let _ = root_store.add(cert);
             }
-            rustls::ClientConfig::builder()
+            builder
                 .with_root_certificates(root_store)
                 .with_no_client_auth()
         };

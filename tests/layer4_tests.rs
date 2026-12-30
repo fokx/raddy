@@ -632,3 +632,112 @@ layer4 {{
 
     state.stop_all();
 }
+
+/// Builds a synthetic TLS 1.3 ClientHello record large enough to resemble a
+/// Post-Quantum hybrid key share (> 1600 bytes) with SNI placed at the end.
+fn build_large_tls_client_hello(sni: &str, padding_len: usize) -> Vec<u8> {
+    let mut ext_data = Vec::new();
+
+    // Padding extension (0x0015) placed first so SNI sits past the first TCP segment
+    ext_data.extend_from_slice(&0x0015u16.to_be_bytes());
+    ext_data.extend_from_slice(&(padding_len as u16).to_be_bytes());
+    ext_data.extend(std::iter::repeat_n(0u8, padding_len));
+
+    // SNI extension (0x0000) placed after padding
+    let sni_bytes = sni.as_bytes();
+    let entry_len = 1 + 2 + sni_bytes.len();
+    let sni_ext_len = 2 + entry_len;
+    ext_data.extend_from_slice(&0x0000u16.to_be_bytes());
+    ext_data.extend_from_slice(&(sni_ext_len as u16).to_be_bytes());
+    ext_data.extend_from_slice(&(entry_len as u16).to_be_bytes());
+    ext_data.push(0x00); // host_name
+    ext_data.extend_from_slice(&(sni_bytes.len() as u16).to_be_bytes());
+    ext_data.extend_from_slice(sni_bytes);
+
+    let mut body = Vec::new();
+    body.extend_from_slice(&[0x03, 0x03]); // TLS 1.2 legacy_version
+    body.extend_from_slice(&[0x42; 32]); // random
+    body.push(0x00); // session_id_len
+    body.extend_from_slice(&2u16.to_be_bytes()); // cipher_suites_len
+    body.extend_from_slice(&[0x13, 0x01]); // TLS_AES_128_GCM_SHA256
+    body.push(0x01); // compression_methods_len
+    body.push(0x00); // null compression
+    body.extend_from_slice(&(ext_data.len() as u16).to_be_bytes());
+    body.extend_from_slice(&ext_data);
+
+    let mut handshake = Vec::new();
+    handshake.push(0x01); // ClientHello
+    let hs_len = body.len();
+    handshake.push(((hs_len >> 16) & 0xff) as u8);
+    handshake.push(((hs_len >> 8) & 0xff) as u8);
+    handshake.push((hs_len & 0xff) as u8);
+    handshake.extend_from_slice(&body);
+
+    let mut record = Vec::new();
+    record.push(0x16); // Handshake record
+    record.extend_from_slice(&[0x03, 0x01]); // record legacy version
+    record.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
+    record.extend_from_slice(&handshake);
+    record
+}
+
+#[tokio::test]
+async fn test_live_layer4_fragmented_pq_client_hello_sni_routing() {
+    let pq_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pq_addr = pq_backend.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut conn, _)) = pq_backend.accept().await {
+            tokio::spawn(async move {
+                let mut discard = [0u8; 4096];
+                let _ = conn.read(&mut discard).await;
+                let _ = conn.write_all(b"PQ_SNI_OK").await;
+            });
+        }
+    });
+
+    let port = 29109;
+    let caddyfile = format!(
+        r#"
+layer4 {{
+    127.0.0.1:{port} {{
+        @pq tls sni pq.example.com
+        route @pq {{
+            proxy {pq_addr}
+        }}
+        route {{
+            echo
+        }}
+    }}
+}}
+"#
+    );
+
+    let config = adapt_caddyfile(&caddyfile, Path::new("")).unwrap();
+    let mut manager = raddy_l4::Layer4Manager::from_config(&config, None)
+        .await
+        .unwrap();
+    manager.bind_all().await.unwrap();
+    let shutdown_tx = manager.spawn_all_detached();
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let hello = build_large_tls_client_hello("pq.example.com", 1600);
+    assert!(hello.len() > 1650);
+
+    let mut client = TcpStream::connect(format!("127.0.0.1:{port}"))
+        .await
+        .unwrap();
+    // Split the ClientHello into two TCP writes so the SNI extension arrives in the second segment
+    let split_at = 512;
+    client.write_all(&hello[..split_at]).await.unwrap();
+    client.flush().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    client.write_all(&hello[split_at..]).await.unwrap();
+    client.flush().await.unwrap();
+
+    let mut resp = [0u8; 9];
+    client.read_exact(&mut resp).await.unwrap();
+    assert_eq!(&resp, b"PQ_SNI_OK");
+
+    let _ = shutdown_tx.send(true);
+}

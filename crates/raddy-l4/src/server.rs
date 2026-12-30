@@ -160,10 +160,26 @@ impl Layer4ServerInstance {
 
                                         let mut prefetched = Vec::new();
                                         if needs_payload {
+                                            let deadline = tokio::time::Instant::now() + matching_timeout;
                                             let mut buf = vec![0u8; 4096];
-                                            match tokio::time::timeout(matching_timeout, stream.read(&mut buf)).await {
+                                            match tokio::time::timeout_at(deadline, stream.read(&mut buf)).await {
                                                 Ok(Ok(n)) if n > 0 => {
                                                     prefetched.extend_from_slice(&buf[..n]);
+                                                    // If this is a TLS Handshake record (e.g. a large Post-Quantum
+                                                    // ClientHello split across multiple TCP segments), keep reading
+                                                    // until the full record is buffered or the deadline expires.
+                                                    if prefetched.len() >= 5 && prefetched[0] == 0x16 {
+                                                        let record_len = u16::from_be_bytes([prefetched[3], prefetched[4]]) as usize;
+                                                        let target_len = (5 + record_len).min(16384 + 5);
+                                                        while prefetched.len() < target_len {
+                                                            match tokio::time::timeout_at(deadline, stream.read(&mut buf)).await {
+                                                                Ok(Ok(m)) if m > 0 => {
+                                                                    prefetched.extend_from_slice(&buf[..m]);
+                                                                }
+                                                                _ => break,
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                                 Ok(Ok(_)) => {
                                                     // EOF reached before data

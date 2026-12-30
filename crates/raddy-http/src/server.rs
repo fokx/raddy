@@ -698,15 +698,25 @@ impl ServerManager {
                             }
                         }
 
-                        if let Ok(acceptor) = tls.build_tls_acceptor() {
-                            instance = instance.with_tls_acceptor(acceptor);
-                        }
+                        match tls.build_server_config_for_policies(
+                            srv_cfg.tls_connection_policies.as_deref(),
+                        ) {
+                            Ok(rustls_cfg) => {
+                                instance =
+                                    instance.with_tls_acceptor(TlsAcceptor::from(rustls_cfg.clone()));
 
-                        if let Ok(rustls_cfg) = tls.build_server_config() {
-                            if let Ok(quic_cfg) =
-                                crate::http3::build_quic_server_config(&rustls_cfg)
-                            {
-                                instance = instance.with_quic_config(quic_cfg);
+                                if let Ok(quic_cfg) =
+                                    crate::http3::build_quic_server_config(&rustls_cfg)
+                                {
+                                    instance = instance.with_quic_config(quic_cfg);
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Failed to build TLS ServerConfig for server '{}': {}",
+                                    name,
+                                    e
+                                );
                             }
                         }
                     }

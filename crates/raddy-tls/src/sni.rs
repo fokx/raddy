@@ -1,15 +1,67 @@
 use parking_lot::RwLock;
+use rustls::SignatureScheme;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+const PQ_SIGNATURE_SCHEMES: &[SignatureScheme] = &[
+    SignatureScheme::ML_DSA_87,
+    SignatureScheme::ML_DSA_65,
+    SignatureScheme::ML_DSA_44,
+];
+
+fn is_pq_cert(cert: &CertifiedKey) -> bool {
+    cert.key.choose_scheme(PQ_SIGNATURE_SCHEMES).is_some()
+}
+
+fn upsert_cert(candidates: &mut Vec<Arc<CertifiedKey>>, key: Arc<CertifiedKey>) {
+    let incoming_pq = is_pq_cert(&key);
+    if let Some(existing) = candidates.iter_mut().find(|c| is_pq_cert(c) == incoming_pq) {
+        *existing = key;
+    } else {
+        candidates.push(key);
+    }
+}
+
+fn select_best_cert(
+    candidates: &[Arc<CertifiedKey>],
+    offered_schemes: &[SignatureScheme],
+) -> Option<Arc<CertifiedKey>> {
+    if candidates.is_empty() {
+        return None;
+    }
+
+    // Prefer a PQ-signed certificate (ML-DSA) when the client supports it.
+    if let Some(pq_cert) = candidates
+        .iter()
+        .find(|c| is_pq_cert(c) && c.key.choose_scheme(offered_schemes).is_some())
+    {
+        return Some(pq_cert.clone());
+    }
+
+    // Otherwise select the first certificate compatible with the client's signature schemes.
+    if let Some(compat) = candidates
+        .iter()
+        .find(|c| c.key.choose_scheme(offered_schemes).is_some())
+    {
+        return Some(compat.clone());
+    }
+
+    // Fallback to the first registered certificate.
+    candidates.first().cloned()
+}
+
 /// SNI-based certificate resolver implementing `rustls::server::ResolvesServerCert`.
+///
+/// Supports dual-certificate resolution per hostname (e.g. a Post-Quantum ML-DSA
+/// certificate alongside a classical ECDSA/RSA certificate), preferring PQ when
+/// the client advertises ML-DSA support in `ClientHello.signature_algorithms`.
 #[derive(Clone, Default)]
 pub struct SniResolver {
-    exact_certs: Arc<RwLock<HashMap<String, Arc<CertifiedKey>>>>,
-    wildcard_certs: Arc<RwLock<Vec<(String, Arc<CertifiedKey>)>>>,
-    default_cert: Arc<RwLock<Option<Arc<CertifiedKey>>>>,
+    exact_certs: Arc<RwLock<HashMap<String, Vec<Arc<CertifiedKey>>>>>,
+    wildcard_certs: Arc<RwLock<Vec<(String, Vec<Arc<CertifiedKey>>)>>>,
+    default_cert: Arc<RwLock<Vec<Arc<CertifiedKey>>>>,
     alpn_challenge_certs: Arc<RwLock<HashMap<String, Arc<CertifiedKey>>>>,
 }
 
@@ -21,14 +73,22 @@ impl SniResolver {
     pub fn insert(&self, name: impl Into<String>, key: Arc<CertifiedKey>) {
         let name_str = name.into().to_lowercase();
         if let Some(suffix) = name_str.strip_prefix("*.") {
-            self.wildcard_certs.write().push((suffix.to_string(), key));
+            let mut wildcards = self.wildcard_certs.write();
+            if let Some((_, list)) = wildcards.iter_mut().find(|(s, _)| s == suffix) {
+                upsert_cert(list, key);
+            } else {
+                wildcards.push((suffix.to_string(), vec![key]));
+            }
         } else {
-            self.exact_certs.write().insert(name_str, key);
+            let mut exact = self.exact_certs.write();
+            let list = exact.entry(name_str).or_default();
+            upsert_cert(list, key);
         }
     }
 
     pub fn set_default(&self, key: Arc<CertifiedKey>) {
-        *self.default_cert.write() = Some(key);
+        let mut defaults = self.default_cert.write();
+        upsert_cert(&mut defaults, key);
     }
 
     pub fn insert_alpn_challenge(&self, name: impl Into<String>, key: Arc<CertifiedKey>) {
@@ -87,23 +147,29 @@ impl ResolvesServerCert for SniResolver {
             return None;
         }
 
+        let offered_schemes = client_hello.signature_schemes();
+
         if let Some(sni) = client_hello.server_name() {
             let sni_lower = sni.to_lowercase();
 
             // 1. Exact match
-            if let Some(cert) = self.exact_certs.read().get(&sni_lower) {
-                return Some(cert.clone());
+            if let Some(candidates) = self.exact_certs.read().get(&sni_lower) {
+                if let Some(cert) = select_best_cert(candidates, offered_schemes) {
+                    return Some(cert);
+                }
             }
 
             // 2. Wildcard match (*.example.com)
-            for (suffix, cert) in self.wildcard_certs.read().iter() {
+            for (suffix, candidates) in self.wildcard_certs.read().iter() {
                 if sni_lower.ends_with(suffix) && sni_lower.len() > suffix.len() {
-                    return Some(cert.clone());
+                    if let Some(cert) = select_best_cert(candidates, offered_schemes) {
+                        return Some(cert);
+                    }
                 }
             }
         }
 
         // 3. Fallback default certificate
-        self.default_cert.read().clone()
+        select_best_cert(&self.default_cert.read(), offered_schemes)
     }
 }

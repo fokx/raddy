@@ -249,6 +249,8 @@ pub enum Commands {
 }
 
 pub async fn run_cli() -> anyhow::Result<()> {
+    raddy_tls::install_default_crypto_provider();
+
     let is_debug = std::env::args().any(|arg| arg == "--debug" || arg == "-d")
         || std::env::var("RADDY_DEBUG")
             .map(|v| v == "1" || v == "true")

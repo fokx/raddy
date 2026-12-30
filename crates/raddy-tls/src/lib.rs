@@ -5,6 +5,7 @@
 
 pub mod acme;
 pub mod cloudflare;
+pub mod crypto;
 pub mod error;
 pub mod local_ca;
 pub mod manager;
@@ -17,6 +18,10 @@ pub use acme::{
     LETS_ENCRYPT_PRODUCTION, LETS_ENCRYPT_STAGING,
 };
 pub use cloudflare::{CloudflareDnsProvider, is_valid_cloudflare_token, resolve_cloudflare_token};
+pub use crypto::{
+    DEFAULT_PQ_KX_GROUPS, crypto_provider_for_curves, default_crypto_provider,
+    default_pq_crypto_provider, parse_kx_group, resolve_protocol_versions,
+};
 pub use error::{Result, TlsError};
 pub use local_ca::LocalCa;
 pub use manager::{TlsManager, is_local_or_private};
@@ -24,7 +29,8 @@ pub use matchers::{RemoteIpMatcher, ServerNameMatcher, ServerNameREMatcher};
 pub use sni::SniResolver;
 pub use storage::{CertStorage, FileCertStorage, parse_certified_key};
 
-/// Installs the default process-level CryptoProvider (AWS-LC-RS) for Rustls.
+/// Installs the default process-level CryptoProvider (AWS-LC-RS with Post-Quantum
+/// hybrid ML-KEM key exchange groups prioritized) for Rustls.
 pub fn install_default_crypto_provider() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = crypto::default_crypto_provider().install_default();
 }
