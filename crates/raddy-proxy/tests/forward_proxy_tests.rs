@@ -327,3 +327,108 @@ async fn test_forward_proxy_connect_tunneling_end_to_end() {
     assert_eq!(ctx_auth.status, Some(StatusCode::OK));
     assert!(ctx_auth.response_written);
 }
+
+#[tokio::test]
+async fn test_forward_proxy_does_not_leak_upstream_credentials_to_destination() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use std::sync::{Arc, Mutex};
+
+    let captured_dest_headers = Arc::new(Mutex::new(String::new()));
+    let captured_connect_headers = Arc::new(Mutex::new(String::new()));
+
+    // 1. Local destination HTTP server that captures raw request headers
+    let dest_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dest_addr = dest_listener.local_addr().unwrap();
+    let dest_headers_clone = captured_dest_headers.clone();
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = dest_listener.accept().await {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            while let Ok(n) = socket.read(&mut tmp).await {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            *dest_headers_clone.lock().unwrap() = String::from_utf8_lossy(&buf).to_string();
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    // 2. Local upstream HTTP CONNECT proxy that records CONNECT headers and tunnels to dest
+    let ups_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ups_addr = ups_listener.local_addr().unwrap();
+    let connect_headers_clone = captured_connect_headers.clone();
+    tokio::spawn(async move {
+        if let Ok((mut client, _)) = ups_listener.accept().await {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            while let Ok(n) = client.read(&mut tmp).await {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let req_str = String::from_utf8_lossy(&buf).to_string();
+            *connect_headers_clone.lock().unwrap() = req_str;
+
+            let mut target = tokio::net::TcpStream::connect(dest_addr).await.unwrap();
+            client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut target).await;
+        }
+    });
+
+    // 3. Configure forward proxy with upstream credentials and ACL allowing loopback
+    let mut config_map = std::collections::HashMap::new();
+    config_map.insert(
+        "upstream".to_string(),
+        serde_json::json!(format!("http://proxyuser:proxypass@{}", ups_addr)),
+    );
+    config_map.insert(
+        "acl".to_string(),
+        serde_json::json!([{"allow": true, "subjects": ["127.0.0.1"]}]),
+    );
+
+    let handler = ForwardProxyHandler::from_config(&config_map).unwrap();
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::HOST,
+        HeaderValue::from_str(&dest_addr.to_string()).unwrap(),
+    );
+    let uri: Uri = format!("http://{}/secret", dest_addr).parse().unwrap();
+    let mut ctx = Context::new(Method::GET, uri, headers, Bytes::new());
+
+    handler.handle(&mut ctx).await.unwrap();
+    assert_eq!(ctx.status, Some(StatusCode::OK));
+    assert_eq!(ctx.response_body.as_deref(), Some(&b"ok"[..]));
+
+    // Upstream proxy MUST receive Proxy-Authorization during CONNECT
+    let expected_basic = format!("Basic {}", BASE64.encode("proxyuser:proxypass"));
+    let connect_hdrs = captured_connect_headers.lock().unwrap().to_lowercase();
+    assert!(
+        connect_hdrs.contains(&format!("proxy-authorization: {}", expected_basic.to_lowercase())),
+        "Expected upstream CONNECT to contain Proxy-Authorization, got: {}",
+        connect_hdrs
+    );
+
+    // Destination server MUST NOT receive Proxy-Authorization
+    let dest_hdrs = captured_dest_headers.lock().unwrap().to_lowercase();
+    assert!(
+        !dest_hdrs.contains("proxy-authorization"),
+        "Destination server leaked Proxy-Authorization header: {}",
+        dest_hdrs
+    );
+}

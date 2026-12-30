@@ -471,14 +471,6 @@ impl Handler for ForwardProxyHandler {
             req_headers.insert("via", HeaderValue::from_static("1.1 caddy"));
         }
 
-        if let Some(ref ups) = self.upstream {
-            if let Some(ref auth) = ups.auth_header {
-                if let Ok(v) = HeaderValue::try_from(auth.as_str()) {
-                    req_headers.insert("proxy-authorization", v);
-                }
-            }
-        }
-
         // Send HTTP request to target or upstream
         let io = TokioIo::new(target_stream);
         let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
