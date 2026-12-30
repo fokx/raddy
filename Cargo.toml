@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Fast, extensible, memory-safe web server and reverse proxy in Rust (Caddy drop-in replacement)"
 readme = "README.md"
 keywords = ["caddy", "web-server", "reverse-proxy", "http3", "acme"]
@@ -35,7 +34,6 @@ version = "0.11.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/fokx/raddy"
-homepage = "https://github.com/fokx/raddy"
 
 [workspace.dependencies]
 raddy-core = { version = "0.11.0", path = "crates/raddy-core" }

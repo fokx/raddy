@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "HTTP/1.1, HTTP/2, HTTP/3 QUIC servers, routing engine, and directives for Raddy"
 readme = "README.md"
 keywords = ["caddy", "http", "http2", "http3", "quic"]

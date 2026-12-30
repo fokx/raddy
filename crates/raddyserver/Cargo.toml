@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Alias and wrapper for raddy-server, the fast, extensible web server in Rust (Caddy drop-in replacement)"
 readme = "README.md"
 keywords = ["caddy", "web-server", "reverse-proxy", "http3", "acme"]

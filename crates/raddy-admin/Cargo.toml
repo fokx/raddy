@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Axum REST Admin API and zero-downtime hot reload engine for Raddy"
 readme = "README.md"
 keywords = ["caddy", "admin-api", "hot-reload", "axum", "raddy"]

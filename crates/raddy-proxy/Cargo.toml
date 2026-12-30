@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Reverse proxy, load balancers, health checks, and forward proxy for Raddy"
 readme = "README.md"
 keywords = ["caddy", "reverse-proxy", "load-balancer", "forward-proxy", "raddy"]

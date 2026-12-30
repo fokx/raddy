@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Automated TLS, ACME client, local CA PKI, and SNI resolution for Raddy"
 readme = "README.md"
 keywords = ["caddy", "tls", "acme", "letsencrypt", "raddy"]
