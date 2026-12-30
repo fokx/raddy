@@ -1,4 +1,4 @@
-use super::acl::{AclRule, check_early_domain_rules, is_host_allowed};
+use super::acl::{AclDecision, AclRule, check_early_domain_rules, is_host_allowed};
 use crate::error::{ProxyError, Result};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -94,7 +94,64 @@ pub async fn dial_target(
     acl_rules: &[AclRule],
     upstream: Option<&UpstreamProxy>,
 ) -> Result<BoxedStream> {
+    // 1. Port restriction check (applies to both direct and upstream dialing)
+    if !allowed_ports.is_empty() && !allowed_ports.contains(&port) {
+        return Err(ProxyError::Core(raddy_core::CoreError::Handler(format!(
+            "port {} is not allowed",
+            port
+        ))));
+    }
+
+    // 2. Early domain match (applies to both direct and upstream dialing)
+    let early_domain = check_early_domain_rules(acl_rules, host);
+    if let Some(false) = early_domain {
+        return Err(ProxyError::Core(raddy_core::CoreError::Handler(format!(
+            "disallowed host {}",
+            host
+        ))));
+    }
+
     if let Some(ups) = upstream {
+        // 3. Enforce IP / DNS ACL checks before dialing upstream proxy
+        let host_clean = host.trim_matches('[').trim_matches(']');
+        if let Ok(ip) = host_clean.parse::<IpAddr>() {
+            if !is_host_allowed(acl_rules, host, ip) {
+                return Err(ProxyError::Core(raddy_core::CoreError::Handler(format!(
+                    "disallowed host {}",
+                    host
+                ))));
+            }
+        } else if early_domain.is_none() {
+            match tokio::net::lookup_host((host, port)).await {
+                Ok(addrs) => {
+                    let addrs: Vec<SocketAddr> = addrs.collect();
+                    if !addrs.is_empty()
+                        && !addrs.iter().any(|a| is_host_allowed(acl_rules, host, a.ip()))
+                    {
+                        return Err(ProxyError::Core(raddy_core::CoreError::Handler(format!(
+                            "disallowed host {}: no allowed IP addresses",
+                            host
+                        ))));
+                    }
+                }
+                Err(_) => {
+                    // DNS resolution failed locally (e.g. upstream-only internal DNS).
+                    // Check non-IP rules in order; deny if first matching rule denies.
+                    for rule in acl_rules {
+                        match rule.try_match(None, host) {
+                            AclDecision::Deny => {
+                                return Err(ProxyError::Core(raddy_core::CoreError::Handler(
+                                    format!("disallowed host {}", host),
+                                )));
+                            }
+                            AclDecision::Allow => break,
+                            AclDecision::NoMatch => {}
+                        }
+                    }
+                }
+            }
+        }
+
         dial_via_upstream(host, port, dial_timeout, ups).await
     } else {
         dial_direct(host, port, dial_timeout, allowed_ports, acl_rules).await

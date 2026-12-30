@@ -369,7 +369,10 @@ impl Handler for ForwardProxyHandler {
                 Ok(s) => s,
                 Err(e) => {
                     let err_str = e.to_string();
-                    if err_str.contains("not allowed") || err_str.contains("disallowed") {
+                    if err_str.contains("not allowed")
+                        || err_str.contains("disallowed")
+                        || err_str.contains("no allowed")
+                    {
                         ctx.set_response(StatusCode::FORBIDDEN, format!("403 Forbidden: {}\n", e));
                     } else {
                         ctx.set_response(
@@ -445,7 +448,10 @@ impl Handler for ForwardProxyHandler {
             Ok(s) => s,
             Err(e) => {
                 let err_str = e.to_string();
-                if err_str.contains("not allowed") || err_str.contains("disallowed") {
+                if err_str.contains("not allowed")
+                    || err_str.contains("disallowed")
+                    || err_str.contains("no allowed")
+                {
                     ctx.set_response(StatusCode::FORBIDDEN, format!("403 Forbidden: {}\n", e));
                 } else {
                     ctx.set_response(StatusCode::BAD_GATEWAY, format!("502 Bad Gateway: {}\n", e));

@@ -432,3 +432,108 @@ async fn test_forward_proxy_does_not_leak_upstream_credentials_to_destination() 
         dest_hdrs
     );
 }
+
+#[tokio::test]
+async fn test_forward_proxy_enforces_acl_and_ports_with_upstream() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Mock upstream proxy that counts connections and tunnels to allowed targets
+    let ups_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ups_addr = ups_listener.local_addr().unwrap();
+    let ups_hits = Arc::new(AtomicUsize::new(0));
+    let ups_hits_clone = ups_hits.clone();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = ups_listener.accept().await {
+            ups_hits_clone.fetch_add(1, Ordering::SeqCst);
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            while let Ok(n) = client.read(&mut tmp).await {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let _ = client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await;
+        }
+    });
+
+    // 1. Disallowed port must return 403 without contacting upstream
+    let mut cfg_ports = std::collections::HashMap::new();
+    cfg_ports.insert(
+        "upstream".to_string(),
+        serde_json::json!(format!("http://{}", ups_addr)),
+    );
+    cfg_ports.insert("allowed_ports".to_string(), serde_json::json!([80, 443]));
+    cfg_ports.insert(
+        "acl".to_string(),
+        serde_json::json!([{"allow": true, "subjects": ["all"]}]),
+    );
+    let handler_ports = ForwardProxyHandler::from_config(&cfg_ports).unwrap();
+
+    let mut ctx_port = Context::new(
+        Method::CONNECT,
+        Uri::from_static("127.0.0.1:8080"),
+        HeaderMap::new(),
+        Bytes::new(),
+    );
+    handler_ports.handle(&mut ctx_port).await.unwrap();
+    assert_eq!(ctx_port.status, Some(StatusCode::FORBIDDEN));
+    assert_eq!(ups_hits.load(Ordering::SeqCst), 0);
+
+    // 2. Denied domain ACL must return 403 without contacting upstream
+    let mut cfg_domain = std::collections::HashMap::new();
+    cfg_domain.insert(
+        "upstream".to_string(),
+        serde_json::json!(format!("http://{}", ups_addr)),
+    );
+    cfg_domain.insert(
+        "acl".to_string(),
+        serde_json::json!([{"allow": false, "subjects": ["blocked.example"]}]),
+    );
+    let handler_domain = ForwardProxyHandler::from_config(&cfg_domain).unwrap();
+
+    let mut ctx_domain = Context::new(
+        Method::CONNECT,
+        Uri::from_static("blocked.example:443"),
+        HeaderMap::new(),
+        Bytes::new(),
+    );
+    handler_domain.handle(&mut ctx_domain).await.unwrap();
+    assert_eq!(ctx_domain.status, Some(StatusCode::FORBIDDEN));
+    assert_eq!(ups_hits.load(Ordering::SeqCst), 0);
+
+    // 3. Denied IP (default ACL denies 127.0.0.1) must return 403 without contacting upstream
+    let mut cfg_default_ip = std::collections::HashMap::new();
+    cfg_default_ip.insert(
+        "upstream".to_string(),
+        serde_json::json!(format!("http://{}", ups_addr)),
+    );
+    let handler_default_ip = ForwardProxyHandler::from_config(&cfg_default_ip).unwrap();
+
+    let mut ctx_ip = Context::new(
+        Method::CONNECT,
+        Uri::from_static("127.0.0.1:443"),
+        HeaderMap::new(),
+        Bytes::new(),
+    );
+    handler_default_ip.handle(&mut ctx_ip).await.unwrap();
+    assert_eq!(ctx_ip.status, Some(StatusCode::FORBIDDEN));
+    assert_eq!(ups_hits.load(Ordering::SeqCst), 0);
+
+    // 4. Allowed target still connects through upstream proxy
+    let mut ctx_ok = Context::new(
+        Method::CONNECT,
+        Uri::from_static("127.0.0.1:443"),
+        HeaderMap::new(),
+        Bytes::new(),
+    );
+    handler_ports.handle(&mut ctx_ok).await.unwrap();
+    assert_eq!(ctx_ok.status, Some(StatusCode::OK));
+    assert_eq!(ups_hits.load(Ordering::SeqCst), 1);
+}
