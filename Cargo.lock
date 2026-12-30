@@ -1549,7 +1549,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "raddy-admin"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "raddy-caddyfile"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1593,7 +1593,7 @@ dependencies = [
 
 [[package]]
 name = "raddy-core"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1614,7 +1614,7 @@ dependencies = [
 
 [[package]]
 name = "raddy-http"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1661,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "raddy-l4"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1685,7 +1685,7 @@ dependencies = [
 
 [[package]]
 name = "raddy-proxy"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1715,7 +1715,7 @@ dependencies = [
 
 [[package]]
 name = "raddy-server"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1745,7 +1745,7 @@ dependencies = [
 
 [[package]]
 name = "raddy-tls"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1772,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "raddyserver"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "raddy-server",
