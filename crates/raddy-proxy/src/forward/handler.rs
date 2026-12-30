@@ -561,10 +561,8 @@ impl Handler for ForwardProxyHandler {
                     );
                 }
                 raddy_core::context::RequestBodyError::Io(e) => {
-                    ctx.set_error(
-                        StatusCode::BAD_REQUEST,
-                        format!("400 Bad Request: failed to read body: {}\n", e),
-                    );
+                    tracing::warn!("Failed to read request body for forward proxy: {}", e);
+                    ctx.set_error(StatusCode::BAD_REQUEST, "400 Bad Request\n");
                 }
             }
             return Ok(());

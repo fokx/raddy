@@ -5,6 +5,7 @@ use raddy_core::context::Context;
 use raddy_core::handler::Handler;
 use raddy_core::module::ModuleRegistry;
 use raddy_http::auth::ForwardAuthHandler;
+use raddy_http::limits::RequestBodyLimitHandler;
 use raddy_http::router::compile_virtual_host_router;
 use raddy_http::server::HttpServerInstance;
 use std::time::Duration;
@@ -104,4 +105,30 @@ async fn test_forward_auth_502_hides_internal_error_details() {
     assert_eq!(ctx.status, Some(StatusCode::BAD_GATEWAY));
     let body = ctx.response_body.expect("Expected 502 response body");
     assert_eq!(body.as_ref(), b"502 Bad Gateway\n");
+}
+
+#[tokio::test]
+async fn test_400_body_read_error_hides_io_details() {
+    let mut ctx = Context::new(
+        Method::POST,
+        Uri::from_static("/upload"),
+        HeaderMap::new(),
+        Bytes::new(),
+    );
+    ctx.set_request_body_stream(futures_util::stream::once(async {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "secret internal io detail",
+        ))
+    }));
+
+    let handler = RequestBodyLimitHandler::new(1024);
+    handler.handle(&mut ctx).await.unwrap();
+
+    assert_eq!(ctx.status, Some(StatusCode::BAD_REQUEST));
+    let err_msg = ctx
+        .get_var("http.error.message")
+        .expect("Expected http.error.message");
+    assert_eq!(err_msg, "400 Bad Request\n");
+    assert!(!err_msg.contains("secret internal io detail"));
 }

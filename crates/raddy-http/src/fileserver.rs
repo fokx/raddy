@@ -371,18 +371,20 @@ async fn serve_file(file_path: &Path, default_status: StatusCode, ctx: &mut Cont
     if length <= STREAM_THRESHOLD {
         if start > 0 {
             if let Err(e) = file.seek(std::io::SeekFrom::Start(start)).await {
+                tracing::error!("File server seek error: {}", e);
                 ctx.set_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("500 Seek error: {}\n", e),
+                    "500 Internal Server Error\n",
                 );
                 return Ok(());
             }
         }
         let mut buf = vec![0u8; length as usize];
         if let Err(e) = file.read_exact(&mut buf).await {
+            tracing::error!("File server read error: {}", e);
             ctx.set_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("500 Read error: {}\n", e),
+                "500 Internal Server Error\n",
             );
             return Ok(());
         }
@@ -393,9 +395,10 @@ async fn serve_file(file_path: &Path, default_status: StatusCode, ctx: &mut Cont
     // For large files (> 64KB, several GBs), STREAM chunks without loading the whole file into RAM!
     if start > 0 {
         if let Err(e) = file.seek(std::io::SeekFrom::Start(start)).await {
+            tracing::error!("File server seek error: {}", e);
             ctx.set_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("500 Seek error: {}\n", e),
+                "500 Internal Server Error\n",
             );
             return Ok(());
         }
@@ -431,10 +434,15 @@ async fn render_directory_listing(
 ) -> Result<()> {
     let mut entries = match tokio::fs::read_dir(dir_path).await {
         Ok(rd) => rd,
-        Err(_) => {
+        Err(e) => {
+            tracing::error!(
+                "File server could not read directory '{}': {}",
+                dir_path.display(),
+                e
+            );
             ctx.set_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "500 Could not read directory\n",
+                "500 Internal Server Error\n",
             );
             return Ok(());
         }
