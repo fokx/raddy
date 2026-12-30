@@ -364,6 +364,7 @@ impl HttpServerInstance {
                         res = listener.accept() => {
                             match res {
                                 Ok((tcp_stream, remote_addr)) => {
+                                    let _ = tcp_stream.set_nodelay(true);
                                     let router_task = router_clone.clone();
                                     let builder_task = auto_builder_clone.clone();
                                     let acceptor_task = tls_acceptor_clone.clone();
