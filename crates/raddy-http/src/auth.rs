@@ -146,10 +146,7 @@ impl Handler for ForwardAuthHandler {
             }
             Err(e) => {
                 tracing::error!("Forward auth error querying '{}': {}", auth_url, e);
-                ctx.set_response(
-                    StatusCode::BAD_GATEWAY,
-                    format!("502 Bad Gateway: Forward auth failed: {}\n", e),
-                );
+                ctx.set_response(StatusCode::BAD_GATEWAY, "502 Bad Gateway\n");
                 Ok(())
             }
         }

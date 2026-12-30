@@ -375,10 +375,13 @@ impl Handler for ForwardProxyHandler {
                     {
                         ctx.set_response(StatusCode::FORBIDDEN, format!("403 Forbidden: {}\n", e));
                     } else {
-                        ctx.set_response(
-                            StatusCode::BAD_GATEWAY,
-                            format!("502 Bad Gateway: {}\n", e),
+                        tracing::warn!(
+                            "Forward proxy CONNECT dial failed for '{}:{}': {}",
+                            target_host,
+                            target_port,
+                            e
                         );
+                        ctx.set_response(StatusCode::BAD_GATEWAY, "502 Bad Gateway\n");
                     }
                     return Ok(());
                 }
@@ -454,7 +457,13 @@ impl Handler for ForwardProxyHandler {
                 {
                     ctx.set_response(StatusCode::FORBIDDEN, format!("403 Forbidden: {}\n", e));
                 } else {
-                    ctx.set_response(StatusCode::BAD_GATEWAY, format!("502 Bad Gateway: {}\n", e));
+                    tracing::warn!(
+                        "Forward proxy dial failed for '{}:{}': {}",
+                        target_host,
+                        target_port,
+                        e
+                    );
+                    ctx.set_response(StatusCode::BAD_GATEWAY, "502 Bad Gateway\n");
                 }
                 return Ok(());
             }

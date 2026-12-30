@@ -242,15 +242,9 @@ impl Handler for ReverseProxyHandler {
             }
         }
 
-        // All attempts failed
-        let err_msg = last_err
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "Bad Gateway".into());
-
-        ctx.set_error(
-            StatusCode::BAD_GATEWAY,
-            format!("502 Bad Gateway: {}\n", err_msg),
-        );
+        // All attempts failed (individual errors were logged above)
+        let _ = last_err;
+        ctx.set_error(StatusCode::BAD_GATEWAY, "502 Bad Gateway\n");
 
         Ok(())
     }
