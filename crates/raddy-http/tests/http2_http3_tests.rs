@@ -73,8 +73,7 @@ async fn test_http2_alpn_negotiation_and_alt_svc() {
     // Setup reqwest client with root CA
     let cert = reqwest::Certificate::from_pem(ca.ca_cert_pem().as_bytes()).unwrap();
     let client = reqwest::Client::builder()
-        .add_root_certificate(cert)
-        .use_rustls_tls()
+        .tls_certs_only(vec![cert])
         .build()
         .unwrap();
 

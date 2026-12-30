@@ -63,13 +63,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-notify = "8"
-bcrypt = "0.17"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+notify = "9"
+bcrypt = "0.19"
 bytes = "1"
 http = "1"
 [target.'cfg(unix)'.dependencies]
-sd-notify = "0.5.0"
+sd-notify = "0.5.1"
 
 [dev-dependencies]
 axum = "0.8"

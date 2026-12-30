@@ -1,12 +1,12 @@
 use crate::error::{Result, TlsError};
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, SanType,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair, SanType,
 };
 use std::net::IpAddr;
 
 /// Internal Certificate Authority for self-signed development certificates.
 pub struct LocalCa {
-    ca_cert: rcgen::Certificate,
+    issuer: Issuer<'static, KeyPair>,
     ca_cert_pem: String,
     ca_key_pem: String,
 }
@@ -29,9 +29,10 @@ impl LocalCa {
 
         let ca_cert_pem = ca_cert.pem();
         let ca_key_pem = key_pair.serialize_pem();
+        let issuer = Issuer::new(params, key_pair);
 
         Ok(Self {
-            ca_cert,
+            issuer,
             ca_cert_pem,
             ca_key_pem,
         })
@@ -69,11 +70,7 @@ impl LocalCa {
         params.subject_alt_names = san_list;
 
         let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
-        let leaf_cert = params.signed_by(
-            &leaf_key,
-            &self.ca_cert,
-            &KeyPair::from_pem(&self.ca_key_pem)?,
-        )?;
+        let leaf_cert = params.signed_by(&leaf_key, &self.issuer)?;
 
         // Chain contains the leaf certificate followed by the CA certificate
         let cert_chain_pem = format!("{}\n{}", leaf_cert.pem(), self.ca_cert_pem);

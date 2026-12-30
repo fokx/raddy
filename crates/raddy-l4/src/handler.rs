@@ -185,7 +185,7 @@ impl ProxyHandler {
                 Some(pool[idx].clone())
             }
             SelectionPolicy::Random => {
-                let idx = (rand::random::<usize>()) % pool.len();
+                let idx = rand::random_range(0..pool.len());
                 Some(pool[idx].clone())
             }
             SelectionPolicy::LeastConn => {

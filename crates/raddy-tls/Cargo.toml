@@ -17,7 +17,7 @@ tokio-rustls = "0.26"
 rustls = "0.23"
 rustls-pki-types = "1"
 rustls-pemfile = "2"
-rcgen = "0.13"
+rcgen = "0.14"
 instant-acme = "0.8"
 tracing = "0.1"
 thiserror = "2"
@@ -25,12 +25,12 @@ anyhow = "1"
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-parking_lot = "0.12"
+parking_lot = "0.13"
 ipnet = "2"
 ring = "0.17"
 regex = "1"
-pem = "3"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+pem = "4"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }

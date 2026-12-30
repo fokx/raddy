@@ -32,18 +32,18 @@ rustls = "0.23"
 rustls-pki-types = "1"
 rustls-pemfile = "2"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
-h3 = "0.0.8"
-h3-quinn = "0.0.10"
-flate2 = "1.0"
-zstd = "0.13"
-bcrypt = "0.17"
-base64 = "0.22"
-minijinja = { version = "2", features = ["json"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+flate2 = "1.2"
+zstd = "0.14"
+bcrypt = "0.19"
+base64 = "0.23"
+minijinja = { version = "3", features = ["json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 socket2 = "0.6"
-chrono = "0.4.45"
+chrono = "0.4.46"
 ring = "0.17.14"
-regex = "1.13.1"
+regex = "1.13.2"
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 httpdate = "1.0"

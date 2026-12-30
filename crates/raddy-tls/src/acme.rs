@@ -499,7 +499,7 @@ impl AcmeClient {
                     if let Ok(ip) = id_str.parse::<IpAddr>() {
                         params.subject_alt_names.push(SanType::IpAddress(ip));
                     } else {
-                        let dns_name = match rcgen::Ia5String::try_from(id_str.clone()) {
+                        let dns_name = match rcgen::string::Ia5String::try_from(id_str.clone()) {
                             Ok(n) => n,
                             Err(e) => {
                                 auth_error = Some(format!(

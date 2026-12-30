@@ -205,7 +205,7 @@ async fn test_tls_alpn_challenge_cert_generation_and_sni_resolution() {
     let ext = CustomExtension::new_acme_identifier(key_digest.as_ref());
     params.custom_extensions.push(ext);
 
-    let dns_name: rcgen::Ia5String = domain.try_into().unwrap();
+    let dns_name: rcgen::string::Ia5String = domain.try_into().unwrap();
     params.subject_alt_names.push(SanType::DnsName(dns_name));
 
     let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
