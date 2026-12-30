@@ -176,6 +176,8 @@ pub struct CachedResponse {
     pub stale_secs: u64,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    #[serde(default)]
+    pub vary_headers: Vec<(String, Option<String>)>,
 }
 
 impl CachedResponse {
@@ -494,18 +496,31 @@ impl CacheHandler {
             }
         }
 
-        // RFC 7234 & Souin security: Requests with Authorization header are NOT served from shared cache
-        // unless explicitly handled by custom key configuration
-        if ctx.headers.contains_key(http::header::AUTHORIZATION) {
-            let key_cfg = self
-                .compiled_cache_keys
+        // RFC 7234 & Souin security: Requests with Authorization or Cookie headers are NOT served
+        // from shared cache unless explicitly included in the cache key configuration.
+        let key_cfg = self
+            .compiled_cache_keys
+            .iter()
+            .find(|r| r.regex.is_match(ctx.uri.path()))
+            .map(|r| &r.key)
+            .unwrap_or(&self.config.key);
+
+        let key_includes_header = |name: &str| -> bool {
+            self.config
+                .headers
                 .iter()
-                .find(|r| r.regex.is_match(ctx.uri.path()))
-                .map(|r| &r.key)
-                .unwrap_or(&self.config.key);
-            if !key_cfg.headers.iter().any(|h| h.eq_ignore_ascii_case("authorization")) {
-                return false;
-            }
+                .chain(key_cfg.headers.iter())
+                .any(|h| h.eq_ignore_ascii_case(name))
+        };
+
+        if ctx.headers.contains_key(http::header::AUTHORIZATION)
+            && !key_includes_header("authorization")
+        {
+            return false;
+        }
+
+        if ctx.headers.contains_key(http::header::COOKIE) && !key_includes_header("cookie") {
+            return false;
         }
 
         true
@@ -535,6 +550,20 @@ impl CacheHandler {
             .contains(&status_code);
         if !standard_cacheable && !additional {
             return None;
+        }
+
+        // Do not store responses with Set-Cookie in shared cache
+        if headers.contains_key(http::header::SET_COOKIE) {
+            return None;
+        }
+
+        // RFC 9111: A response with "Vary: *" is never reusable from a shared cache
+        for vary_val in headers.get_all(http::header::VARY) {
+            if let Ok(v_str) = vary_val.to_str() {
+                if v_str.split(',').any(|p| p.trim() == "*") {
+                    return None;
+                }
+            }
         }
 
         // Cache-Control headers inspection
@@ -589,10 +618,21 @@ impl CacheHandler {
                     let cache_key = self.generate_cache_key(ctx);
                     let mut stored_headers = Vec::new();
                     for (k, v) in &ctx.response_headers {
+                        if k == http::header::SET_COOKIE {
+                            continue;
+                        }
                         if let Ok(v_str) = v.to_str() {
                             stored_headers.push((k.as_str().to_string(), v_str.to_string()));
                         }
                     }
+
+                    let vary_headers = extract_vary_header_names(&ctx.response_headers)
+                        .into_iter()
+                        .map(|name| {
+                            let val = joined_header_value(&ctx.headers, &name);
+                            (name, val)
+                        })
+                        .collect();
 
                     let etag = ctx
                         .response_headers
@@ -614,6 +654,7 @@ impl CacheHandler {
                         stale_secs: stale.as_secs(),
                         etag,
                         last_modified,
+                        vary_headers,
                     };
 
                     self.pool.set(&cache_key, entry);
@@ -722,10 +763,14 @@ impl Handler for CacheHandler {
 
         let cache_key = self.generate_cache_key(ctx);
         if let Some(entry) = self.pool.get(&cache_key) {
+            let vary_matches = entry
+                .vary_headers
+                .iter()
+                .all(|(name, expected)| joined_header_value(&ctx.headers, name) == *expected);
             let is_fresh = entry.is_fresh(now_sec);
             let is_stale_allowed = entry.is_stale_allowed(now_sec);
 
-            if is_fresh || is_stale_allowed {
+            if vary_matches && (is_fresh || is_stale_allowed) {
                 let age = entry.age(now_sec);
 
                 // Check conditional requests (If-None-Match / If-Modified-Since) -> 304 Not Modified
@@ -751,13 +796,20 @@ impl Handler for CacheHandler {
                     }
                 }
 
-                // Restore response headers
+                // Restore response headers (preserve multi-value headers)
+                let mut cleared = std::collections::HashSet::new();
                 for (k, v) in &entry.headers {
                     if let (Ok(h_name), Ok(h_val)) = (
                         http::HeaderName::try_from(k.as_str()),
                         http::HeaderValue::try_from(v.as_str()),
                     ) {
-                        ctx.response_headers.insert(h_name, h_val);
+                        if h_name == http::header::SET_COOKIE {
+                            continue;
+                        }
+                        if cleared.insert(h_name.clone()) {
+                            ctx.response_headers.remove(&h_name);
+                        }
+                        ctx.response_headers.append(h_name, h_val);
                     }
                 }
 
@@ -798,5 +850,196 @@ impl Handler for CacheHandler {
         ctx.insert_extension(PendingCacheHandler(Arc::new(self.clone())));
 
         Ok(())
+    }
+}
+
+fn extract_vary_header_names(headers: &HeaderMap) -> Vec<String> {
+    let mut names = Vec::new();
+    for val in headers.get_all(http::header::VARY) {
+        if let Ok(v_str) = val.to_str() {
+            for part in v_str.split(',') {
+                let name = part.trim().to_ascii_lowercase();
+                if !name.is_empty() && name != "*" {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn joined_header_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let mut values = Vec::new();
+    for val in headers.get_all(name) {
+        if let Ok(s) = val.to_str() {
+            values.push(s.trim().to_string());
+        }
+    }
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::Uri;
+
+    fn make_cache_handler(cache_name: &str, headers: Vec<String>) -> CacheHandler {
+        CacheHandler::new(CacheConfig {
+            cache_name: cache_name.to_string(),
+            headers,
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn test_cookie_requests_bypass_shared_cache_by_default() {
+        let handler = make_cache_handler("test-cookie-bypass", Vec::new());
+        handler.pool.clear();
+
+        let mut alice_headers = HeaderMap::new();
+        alice_headers.insert(http::header::COOKIE, HeaderValue::from_static("session=alice"));
+        let mut alice_ctx = Context::new(Method::GET, Uri::from_static("/profile"), alice_headers, Bytes::new());
+
+        handler.handle(&mut alice_ctx).await.unwrap();
+        assert_eq!(
+            alice_ctx
+                .response_headers
+                .get("cache-status")
+                .and_then(|v| v.to_str().ok()),
+            Some("test-cookie-bypass; fwd=bypass")
+        );
+
+        // Simulate upstream response for Alice with Set-Cookie
+        alice_ctx.response_headers.insert(
+            http::header::SET_COOKIE,
+            HeaderValue::from_static("session=alice; HttpOnly"),
+        );
+        alice_ctx.set_response(StatusCode::OK, "hello alice");
+        handler.record_response(&mut alice_ctx);
+
+        // Bob must not receive Alice's cached body or Set-Cookie
+        let mut bob_headers = HeaderMap::new();
+        bob_headers.insert(http::header::COOKIE, HeaderValue::from_static("session=bob"));
+        let mut bob_ctx = Context::new(Method::GET, Uri::from_static("/profile"), bob_headers, Bytes::new());
+        handler.handle(&mut bob_ctx).await.unwrap();
+        assert!(!bob_ctx.response_written);
+        assert!(!bob_ctx.response_headers.contains_key(http::header::SET_COOKIE));
+    }
+
+    #[tokio::test]
+    async fn test_set_cookie_response_not_cached_without_request_cookie() {
+        let handler = make_cache_handler("test-set-cookie-reject", Vec::new());
+        handler.pool.clear();
+
+        let mut ctx1 = Context::new(Method::GET, Uri::from_static("/login"), HeaderMap::new(), Bytes::new());
+        handler.handle(&mut ctx1).await.unwrap();
+        ctx1.response_headers.insert(
+            http::header::SET_COOKIE,
+            HeaderValue::from_static("sid=secret123"),
+        );
+        ctx1.set_response(StatusCode::OK, "welcome");
+        handler.record_response(&mut ctx1);
+
+        assert_eq!(
+            ctx1.response_headers
+                .get("cache-status")
+                .and_then(|v| v.to_str().ok()),
+            Some("test-set-cookie-reject; fwd=bypass")
+        );
+
+        let mut ctx2 = Context::new(Method::GET, Uri::from_static("/login"), HeaderMap::new(), Bytes::new());
+        handler.handle(&mut ctx2).await.unwrap();
+        assert!(!ctx2.response_written);
+    }
+
+    #[tokio::test]
+    async fn test_vary_star_not_cached() {
+        let handler = make_cache_handler("test-vary-star", Vec::new());
+        handler.pool.clear();
+
+        let mut ctx1 = Context::new(Method::GET, Uri::from_static("/dyn"), HeaderMap::new(), Bytes::new());
+        handler.handle(&mut ctx1).await.unwrap();
+        ctx1.response_headers
+            .insert(http::header::VARY, HeaderValue::from_static("Origin, *"));
+        ctx1.set_response(StatusCode::OK, "dynamic");
+        handler.record_response(&mut ctx1);
+
+        let mut ctx2 = Context::new(Method::GET, Uri::from_static("/dyn"), HeaderMap::new(), Bytes::new());
+        handler.handle(&mut ctx2).await.unwrap();
+        assert!(!ctx2.response_written);
+    }
+
+    #[tokio::test]
+    async fn test_vary_header_checked_on_lookup() {
+        let handler = make_cache_handler("test-vary-lang", Vec::new());
+        handler.pool.clear();
+
+        let mut en_headers = HeaderMap::new();
+        en_headers.insert(http::header::ACCEPT_LANGUAGE, HeaderValue::from_static("en"));
+        let mut en_ctx = Context::new(Method::GET, Uri::from_static("/greet"), en_headers.clone(), Bytes::new());
+        handler.handle(&mut en_ctx).await.unwrap();
+        en_ctx.response_headers
+            .insert(http::header::VARY, HeaderValue::from_static("Accept-Language"));
+        en_ctx.set_response(StatusCode::OK, "hello");
+        handler.record_response(&mut en_ctx);
+
+        // Same Accept-Language should hit
+        let mut en_hit_ctx = Context::new(Method::GET, Uri::from_static("/greet"), en_headers, Bytes::new());
+        handler.handle(&mut en_hit_ctx).await.unwrap();
+        assert!(en_hit_ctx.response_written);
+        assert_eq!(en_hit_ctx.response_body.as_deref(), Some(&b"hello"[..]));
+
+        // Different Accept-Language should miss
+        let mut fr_headers = HeaderMap::new();
+        fr_headers.insert(http::header::ACCEPT_LANGUAGE, HeaderValue::from_static("fr"));
+        let mut fr_ctx = Context::new(Method::GET, Uri::from_static("/greet"), fr_headers, Bytes::new());
+        handler.handle(&mut fr_ctx).await.unwrap();
+        assert!(!fr_ctx.response_written);
+    }
+
+    #[tokio::test]
+    async fn test_explicit_cookie_key_isolates_entries_and_rejects_set_cookie() {
+        let handler = make_cache_handler("test-explicit-cookie", vec!["cookie".to_string()]);
+        handler.pool.clear();
+
+        let mut alice_headers = HeaderMap::new();
+        alice_headers.insert(http::header::COOKIE, HeaderValue::from_static("session=alice"));
+        let mut alice_ctx = Context::new(Method::GET, Uri::from_static("/me"), alice_headers.clone(), Bytes::new());
+        handler.handle(&mut alice_ctx).await.unwrap();
+        alice_ctx.set_response(StatusCode::OK, "alice-data");
+        handler.record_response(&mut alice_ctx);
+
+        let mut alice_hit = Context::new(Method::GET, Uri::from_static("/me"), alice_headers, Bytes::new());
+        handler.handle(&mut alice_hit).await.unwrap();
+        assert!(alice_hit.response_written);
+        assert_eq!(alice_hit.response_body.as_deref(), Some(&b"alice-data"[..]));
+
+        let mut bob_headers = HeaderMap::new();
+        bob_headers.insert(http::header::COOKIE, HeaderValue::from_static("session=bob"));
+        let mut bob_ctx = Context::new(Method::GET, Uri::from_static("/me"), bob_headers, Bytes::new());
+        handler.handle(&mut bob_ctx).await.unwrap();
+        assert!(!bob_ctx.response_written);
+
+        // Even with explicit cookie key, Set-Cookie responses must not be cached
+        let mut sc_ctx = Context::new(Method::GET, Uri::from_static("/refresh"), HeaderMap::new(), Bytes::new());
+        sc_ctx.headers.insert(http::header::COOKIE, HeaderValue::from_static("session=carol"));
+        handler.handle(&mut sc_ctx).await.unwrap();
+        sc_ctx.response_headers.insert(
+            http::header::SET_COOKIE,
+            HeaderValue::from_static("session=newcarol"),
+        );
+        sc_ctx.set_response(StatusCode::OK, "refreshed");
+        handler.record_response(&mut sc_ctx);
+
+        let mut sc_check = Context::new(Method::GET, Uri::from_static("/refresh"), HeaderMap::new(), Bytes::new());
+        sc_check.headers.insert(http::header::COOKIE, HeaderValue::from_static("session=carol"));
+        handler.handle(&mut sc_check).await.unwrap();
+        assert!(!sc_check.response_written);
     }
 }
