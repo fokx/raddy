@@ -63,7 +63,6 @@ impl<'a> Drop for ActiveGuard<'a> {
 impl Handler for ReverseProxyHandler {
     async fn handle(&self, ctx: &mut Context) -> Result<()> {
         let attempts = self.retries + 1;
-        let mut last_err = None;
         let mut tried = std::collections::HashSet::new();
 
         for attempt in 0..attempts {
@@ -137,10 +136,8 @@ impl Handler for ReverseProxyHandler {
                         );
                     }
                     raddy_core::context::RequestBodyError::Io(e) => {
-                        ctx.set_error(
-                            StatusCode::BAD_REQUEST,
-                            format!("400 Bad Request: failed to read body: {}\n", e),
-                        );
+                        tracing::warn!("Failed to read request body for reverse proxy: {}", e);
+                        ctx.set_error(StatusCode::BAD_REQUEST, "400 Bad Request\n");
                     }
                 }
                 return Ok(());
@@ -237,20 +234,12 @@ impl Handler for ReverseProxyHandler {
                             self.passive_health.fail_duration_secs,
                         );
                     }
-                    last_err = Some(err);
                 }
             }
         }
 
-        // All attempts failed
-        let err_msg = last_err
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "Bad Gateway".into());
-
-        ctx.set_error(
-            StatusCode::BAD_GATEWAY,
-            format!("502 Bad Gateway: {}\n", err_msg),
-        );
+        // All attempts failed (individual errors were logged above)
+        ctx.set_error(StatusCode::BAD_GATEWAY, "502 Bad Gateway\n");
 
         Ok(())
     }

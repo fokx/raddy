@@ -96,7 +96,7 @@ pub async fn handle_request(
         tracing::error!("Internal error routing request: {}", e);
         ctx.set_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("500 Internal Server Error: {}\n", e),
+            "500 Internal Server Error\n",
         );
         if !ctx.response_headers.contains_key(http::header::CONTENT_TYPE) {
             ctx.response_headers.insert(
