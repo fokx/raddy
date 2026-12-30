@@ -407,6 +407,21 @@ async fn serve_file(file_path: &Path, default_status: StatusCode, ctx: &mut Cont
     Ok(())
 }
 
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 async fn render_directory_listing(
     dir_path: &Path,
     req_path: &str,
@@ -445,7 +460,7 @@ async fn render_directory_listing(
         }
     });
 
-    let display_path = ctx.orig_uri.path();
+    let display_path = escape_html(ctx.orig_uri.path());
     let mut html = format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Index of {}</title>\
         <style>body{{font-family:sans-serif;margin:2em;}}ul{{list-style:none;padding:0;}}li{{padding:0.3em 0;}}a{{text-decoration:none;}}a:hover{{text-decoration:underline;}}</style>\
@@ -461,6 +476,7 @@ async fn render_directory_listing(
         .add(b' ')
         .add(b'"')
         .add(b'#')
+        .add(b'%')
         .add(b'<')
         .add(b'>')
         .add(b'?')
@@ -472,10 +488,11 @@ async fn render_directory_listing(
         let slash = if is_dir { "/" } else { "" };
         let encoded_name =
             percent_encoding::utf8_percent_encode(&name, PATH_ENCODE_SET).to_string();
-        let link = format!("./{}{}", encoded_name, slash);
+        let link = escape_html(&format!("./{}{}", encoded_name, slash));
+        let escaped_name = escape_html(&name);
         html.push_str(&format!(
             "<li><a href=\"{}\">{}{}</a></li>",
-            link, name, slash
+            link, escaped_name, slash
         ));
     }
 
@@ -487,4 +504,40 @@ async fn render_directory_listing(
     );
     ctx.set_response(default_status, html);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::{HeaderMap, Method, Uri};
+
+    #[tokio::test]
+    async fn test_directory_listing_escapes_html_in_names_and_paths() {
+        let unique = format!(
+            "raddy_fileserver_xss_{}_{}",
+            std::process::id(),
+            fastrand::u64(..)
+        );
+        let temp_dir = std::env::temp_dir().join(unique);
+        let payload_dir = temp_dir.join("a<b\"c'd&e");
+        std::fs::create_dir_all(&payload_dir).unwrap();
+
+        let malicious_name = "<img src=x onerror=alert(1)>&\"'.txt";
+        std::fs::write(payload_dir.join(malicious_name), b"hi").unwrap();
+
+        let uri: Uri = "/a%3Cb%22c%27d&e/".parse().unwrap();
+        let mut ctx = Context::new(Method::GET, uri, HeaderMap::new(), Bytes::new());
+
+        render_directory_listing(&payload_dir, "/a<b\"c'd&e/", &[], StatusCode::OK, &mut ctx)
+            .await
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        assert_eq!(ctx.status, Some(StatusCode::OK));
+        let body = String::from_utf8(ctx.response_body.unwrap().to_vec()).unwrap();
+        assert!(!body.contains("<img"), "Unescaped <img> found: {}", body);
+        assert!(body.contains("&lt;img src=x onerror=alert(1)&gt;&amp;&quot;&#x27;.txt"));
+        assert!(body.contains("/a%3Cb%22c%27d&amp;e/"));
+    }
 }
