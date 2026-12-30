@@ -543,6 +543,24 @@ impl Handler for ForwardProxyHandler {
             req_builder = req_builder.header(http::header::HOST, host_header);
         }
 
+        if let Err(err) = ctx.read_body_with_limit(None).await {
+            match err {
+                raddy_core::context::RequestBodyError::TooLarge(max) => {
+                    ctx.set_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        format!("413 Payload Too Large (max allowed: {} bytes)\n", max),
+                    );
+                }
+                raddy_core::context::RequestBodyError::Io(e) => {
+                    ctx.set_error(
+                        StatusCode::BAD_REQUEST,
+                        format!("400 Bad Request: failed to read body: {}\n", e),
+                    );
+                }
+            }
+            return Ok(());
+        }
+
         let upstream_req = req_builder
             .body(Full::new(ctx.body.clone()))
             .map_err(|e| CoreError::Handler(e.to_string()))?;

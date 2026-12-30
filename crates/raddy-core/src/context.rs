@@ -10,6 +10,26 @@ use std::sync::{Arc, Mutex};
 pub type BoxBodyStream =
     Pin<Box<dyn Stream<Item = std::io::Result<Bytes>> + Send + Sync + 'static>>;
 
+/// Error returned when reading a request body lazily from `Context`.
+#[derive(Debug)]
+pub enum RequestBodyError {
+    TooLarge(usize),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for RequestBodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RequestBodyError::TooLarge(max) => {
+                write!(f, "request body exceeds limit of {} bytes", max)
+            }
+            RequestBodyError::Io(e) => write!(f, "{}", e),
+        }
+    }
+}
+
+impl std::error::Error for RequestBodyError {}
+
 /// Request/Response Context flowing through the middleware and handler chain.
 pub struct Context {
     // Request metadata
@@ -21,6 +41,8 @@ pub struct Context {
     pub remote_addr: Option<SocketAddr>,
     pub tls_server_name: Option<String>,
     pub body: Bytes,
+    pub request_body_stream: Option<BoxBodyStream>,
+    pub max_request_body_size: Option<usize>,
     pub extensions: Arc<Mutex<http::Extensions>>,
 
     // Variables set by middleware/directives (e.g. `vars`, `root`, etc.)
@@ -68,6 +90,8 @@ impl Context {
             remote_addr: None,
             tls_server_name: None,
             body,
+            request_body_stream: None,
+            max_request_body_size: None,
             extensions: Arc::new(Mutex::new(http::Extensions::new())),
             vars: HashMap::new(),
             status: None,
@@ -81,6 +105,74 @@ impl Context {
             log_name: None,
             log_appends: HashMap::new(),
         }
+    }
+
+    pub fn set_request_body_stream<S>(&mut self, stream: S)
+    where
+        S: Stream<Item = std::io::Result<Bytes>> + Send + Sync + 'static,
+    {
+        self.request_body_stream = Some(Box::pin(stream));
+    }
+
+    /// Reads the request body into `self.body` while enforcing the effective size limit.
+    /// The effective limit is the minimum of `self.max_request_body_size` and `limit`.
+    pub async fn read_body_with_limit(
+        &mut self,
+        limit: Option<usize>,
+    ) -> std::result::Result<Bytes, RequestBodyError> {
+        let effective_limit = match (self.max_request_body_size, limit) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+
+        if let Some(max) = effective_limit {
+            if let Some(cl) = self
+                .headers
+                .get(http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<usize>().ok())
+            {
+                if cl > max {
+                    self.request_body_stream = None;
+                    return Err(RequestBodyError::TooLarge(max));
+                }
+            }
+        }
+
+        if let Some(mut stream) = self.request_body_stream.take() {
+            let mut buf = Vec::new();
+            loop {
+                let next_item =
+                    std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await;
+                match next_item {
+                    Some(Ok(chunk)) => {
+                        if let Some(max) = effective_limit {
+                            if buf.len().saturating_add(chunk.len()) > max {
+                                drop(stream);
+                                return Err(RequestBodyError::TooLarge(max));
+                            }
+                        }
+                        buf.extend_from_slice(&chunk);
+                    }
+                    Some(Err(e)) => {
+                        return Err(RequestBodyError::Io(e));
+                    }
+                    None => break,
+                }
+            }
+            self.body = Bytes::from(buf);
+            return Ok(self.body.clone());
+        }
+
+        if let Some(max) = effective_limit {
+            if self.body.len() > max {
+                return Err(RequestBodyError::TooLarge(max));
+            }
+        }
+
+        Ok(self.body.clone())
     }
 
     pub fn get_extension<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
@@ -173,6 +265,8 @@ impl Clone for Context {
             remote_addr: self.remote_addr,
             tls_server_name: self.tls_server_name.clone(),
             body: self.body.clone(),
+            request_body_stream: None,
+            max_request_body_size: self.max_request_body_size,
             extensions: self.extensions.clone(),
             vars: self.vars.clone(),
             status: self.status,
@@ -200,6 +294,8 @@ impl std::fmt::Debug for Context {
             .field("remote_addr", &self.remote_addr)
             .field("tls_server_name", &self.tls_server_name)
             .field("body_len", &self.body.len())
+            .field("has_request_body_stream", &self.request_body_stream.is_some())
+            .field("max_request_body_size", &self.max_request_body_size)
             .field("vars", &self.vars)
             .field("status", &self.status)
             .field("response_headers", &self.response_headers)

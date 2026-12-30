@@ -128,6 +128,24 @@ impl Handler for ReverseProxyHandler {
             req_headers.append(http::header::VIA, HeaderValue::from_static("1.1 Caddy"));
 
             // 4. Send request to upstream
+            if let Err(err) = ctx.read_body_with_limit(None).await {
+                match err {
+                    raddy_core::context::RequestBodyError::TooLarge(max) => {
+                        ctx.set_error(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            format!("413 Payload Too Large (max allowed: {} bytes)\n", max),
+                        );
+                    }
+                    raddy_core::context::RequestBodyError::Io(e) => {
+                        ctx.set_error(
+                            StatusCode::BAD_REQUEST,
+                            format!("400 Bad Request: failed to read body: {}\n", e),
+                        );
+                    }
+                }
+                return Ok(());
+            }
+
             let dial = upstream.dial.clone();
             let result = self
                 .transport

@@ -3,7 +3,7 @@ use crate::router::VirtualHostRouter;
 use bytes::Bytes;
 use http::{HeaderValue, Response, StatusCode};
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, StreamBody};
+use http_body_util::{BodyDataStream, BodyExt, Full, StreamBody};
 use hyper::Request;
 use hyper::body::Frame;
 use hyper::body::Incoming;
@@ -17,6 +17,20 @@ fn full_box_body(bytes: Bytes) -> ResponseBoxBody {
     Full::new(bytes)
         .map_err(|never: std::convert::Infallible| -> std::io::Error { match never {} })
         .boxed()
+}
+
+struct SyncStream<S>(std::sync::Mutex<S>);
+
+impl<S: futures_util::Stream + Unpin> futures_util::Stream for SyncStream<S> {
+    type Item = S::Item;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let inner = self.get_mut().0.get_mut().unwrap();
+        std::pin::Pin::new(inner).poll_next(cx)
+    }
 }
 
 /// Service handler for incoming Hyper HTTP requests.
@@ -60,20 +74,13 @@ pub async fn handle_request(
         }
     }
 
-    // Read full incoming request body (skip for CONNECT since tunnel is upgraded)
-    let body_bytes = if parts.method == http::Method::CONNECT {
-        Bytes::new()
-    } else {
-        match incoming_body.collect().await {
-            Ok(collected) => collected.to_bytes(),
-            Err(e) => {
-                tracing::warn!("Failed to read incoming request body: {}", e);
-                Bytes::new()
-            }
-        }
-    };
-
-    let mut ctx = Context::new(parts.method, parts.uri, parts.headers, body_bytes);
+    let mut ctx = Context::new(parts.method, parts.uri, parts.headers, Bytes::new());
+    if ctx.method != http::Method::CONNECT {
+        use futures_util::StreamExt;
+        let stream = BodyDataStream::new(incoming_body)
+            .map(|res| res.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e)));
+        ctx.set_request_body_stream(SyncStream(std::sync::Mutex::new(stream)));
+    }
     ctx.extensions = std::sync::Arc::new(std::sync::Mutex::new(parts.extensions));
     ctx.remote_addr = remote_addr;
     ctx.tls_server_name = tls_server_name;

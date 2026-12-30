@@ -761,7 +761,34 @@ impl Handler for CacheHandler {
             return Ok(());
         }
 
-        let cache_key = self.generate_cache_key(ctx);
+        let cache_key = {
+            let key_cfg = self
+                .compiled_cache_keys
+                .iter()
+                .find(|r| r.regex.is_match(ctx.uri.path()))
+                .map(|r| &r.key)
+                .unwrap_or(&self.config.key);
+            if !key_cfg.disable_body {
+                if let Err(err) = ctx.read_body_with_limit(None).await {
+                    match err {
+                        raddy_core::context::RequestBodyError::TooLarge(max) => {
+                            ctx.set_error(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                format!("413 Payload Too Large (max allowed: {} bytes)\n", max),
+                            );
+                        }
+                        raddy_core::context::RequestBodyError::Io(e) => {
+                            ctx.set_error(
+                                StatusCode::BAD_REQUEST,
+                                format!("400 Bad Request: failed to read body: {}\n", e),
+                            );
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+            self.generate_cache_key(ctx)
+        };
         if let Some(entry) = self.pool.get(&cache_key) {
             let vary_matches = entry
                 .vary_headers
