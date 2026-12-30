@@ -18,6 +18,7 @@
 
 - [Why Raddy?](#why-raddy)
 - [Key Features](#key-features)
+- [Caddy Feature Parity](#caddy-feature-parity)
 - [Architecture & Crates](#architecture--crates)
 - [Documentation Chapters](#documentation-chapters)
 - [Installation & Build](#installation--build)
@@ -95,6 +96,73 @@ Caddy revolutionized web serving with human-friendly configuration and automatic
 - `request_body limits`: Enforcement of maximum payload sizes to guard against DoS attacks.
 - `log`: Structured JSON or console access logs with customizable fields, path/header redactions, log rotation, and automated gzip log file rolling.
 - `rewrite`, `respond`, `redir`, `abort`, `error`: Expressive routing rules and customizable status responses.
+
+---
+
+## Caddy Feature Parity
+
+Raddy is a **partial drop-in replacement** for Caddy. The tables below summarize what currently works so you can evaluate migration compatibility upfront:
+
+- **Yes:** Supported.
+- **Partial:** Core functionality works, with caveats noted.
+- **No:** Not implemented.
+
+### Core Caddyfile Directives
+
+| Directive / Syntax | Status | Notes |
+|---|---|---|
+| `reverse_proxy` | Partial | Load balancing (`round_robin`, `least_conn`, `random`, `ip_hash`), active/passive health checks, `header_up`/`header_down`, streaming & WebSocket; upstream transport is currently HTTP/1.1 only |
+| `file_server`, `root` | Yes | Static files, `browse` directory index, MIME detection |
+| `handle`, `handle_path`, `route`, `handle_errors` | Yes | Mutually exclusive route groups, path stripping, custom ordering, and error routes |
+| `respond`, `redir`, `abort`, `error` | Yes | Static responses, redirects, connection abort, and custom errors |
+| `rewrite`, `uri`, `try_files`, `method`, `vars`, `map` | Yes | URI rewriting/stripping/replacement, SPA fallback, variables, and lookup maps |
+| `header`, `request_header` | Yes | Set, default, and delete response/request headers |
+| `basic_auth`, `forward_auth` | Yes | `bcrypt` auth and external auth delegation (e.g. Authelia, Authentik) |
+| `request_body` | Yes | Request payload `max_size` enforcement |
+| `log`, `log_skip`, `log_append`, `log_name` | Yes | JSON/console access logs, field filters/redaction, and gzip log rotation |
+| `bind`, `import`, snippets `(name)`, named routes `&(name)` / `invoke` | Yes | Snippets, file imports, global options (`http_port`, `https_port`, `auto_https`, `admin`, `email`, `acme_ca`, `order`, `servers`, `default_bind`) |
+| `encode` | Partial | Supports `zstd`, `gzip`, and `deflate`; Brotli (`br`) is not yet supported |
+| `templates` | Partial | Powered by MiniJinja (syntax/functions differ slightly from Go `text/template`) |
+| `tls` | Partial | Automatic ACME (Let's Encrypt / ZeroSSL; HTTP-01, TLS-ALPN-01, Cloudflare DNS-01), `tls internal` local CA, custom certs; no on-demand TLS, mTLS (`client_auth`), or OCSP stapling yet |
+| `php_fastcgi` | No | Parsed by the Caddyfile adapter, but native FastCGI transport is not yet implemented |
+| `metrics`, `tracing`, `acme_server`, `push`, `intercept`, `copy_response` | No | Not yet implemented |
+
+### Admin API Endpoints
+
+| Endpoint | Status | Notes |
+|---|---|---|
+| `POST /load` | Yes | Zero-downtime hot reload accepting JSON or Caddyfile (`text/caddyfile`) |
+| `POST /adapt` | Yes | Adapts a Caddyfile to Raddy's internal JSON configuration |
+| `POST /stop` | Yes | Gracefully shuts down active servers and the Admin API |
+| `GET /config/` & `/config/{*path}` (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) | Yes | Full config retrieval and JSON path traversal/mutation with atomic `ArcSwap` reload |
+| `GET /reverse_proxy/upstreams` | Yes | Lists configured reverse proxy upstreams |
+| `GET /pki/ca/local` | Partial | Returns a placeholder PEM stub when TLS is active; full `/pki/ca/<id>/certificates` inspection is not yet implemented |
+| `/id/...` (object `@id` addressing) | No | Not implemented |
+| `GET /metrics` (Prometheus) | No | Not implemented |
+| Remote / mTLS Admin API | No | Not implemented; local hardening is supported via `enforce_origin`, `origins`, and Unix domain sockets (`unix//path\|0660`) |
+
+### Protocols
+
+| Protocol | Status | Notes |
+|---|---|---|
+| HTTP/1.1 | Yes | Client listeners and upstream reverse proxy transport |
+| HTTP/2 (`h2` & cleartext `h2c`) | Partial | Supported on incoming client connections (TLS ALPN and `h2c`); upstream `reverse_proxy` connections currently use HTTP/1.1 |
+| HTTP/3 (QUIC) | Yes | Native UDP QUIC server (Quinn + `h3`) with automatic `Alt-Svc` header |
+| WebSocket (`ws` / `wss`) | Yes | Bidirectional HTTP upgrade proxying |
+| Forward Proxy & HTTP `CONNECT` | Yes | Outbound tunneling with ACLs, Basic auth, upstream chaining, and probe resistance |
+| Layer 4 (TCP / UDP) | Yes | Protocol multiplexing, TLS SNI/ALPN/HTTP/SSH/PROXY/IP matchers, L4 proxy, TLS termination, and UDP forwarding |
+| PROXY Protocol (v1 / v2) | Partial | Supported in Layer 4 matchers and L4 proxy header injection; not yet supported on HTTP listeners |
+| gRPC | Partial | `protocol grpc` matcher supported; end-to-end HTTP/2 upstream proxying is not yet supported |
+| FastCGI | No | Not implemented |
+
+### Plugin & Module Support
+
+| Capability | Status | Notes |
+|---|---|---|
+| Third-party Go / `xcaddy` plugins | No | Raddy is written in Rust and cannot load Go plugins or use `xcaddy` |
+| Built-in Caddy plugin equivalents | Partial | Includes native Rust implementations of `caddy-l4` (`layer4`), `caddy-dns/cloudflare`, `caddyserver/cache-handler` / Souin (`cache`, in-memory), `caddyserver/forwardproxy` (`forward_proxy`), `mholt/caddy-ratelimit` (`rate_limit`), `caddyserver/replace-response` (`replace`), and `porech/caddy-maxmind-geolocation` (`maxmind_geolocation`) |
+| Additional DNS-01 providers (Route53, DigitalOcean, etc.) | No | Only Cloudflare (`dns.providers.cloudflare`) is built in |
+| Custom Rust modules | Partial | Compile-time HTTP handler registration via `raddy-core`'s `ModuleRegistry` (`inventory`); no dynamic runtime plugin loader or `xcaddy`-style CLI builder yet |
 
 ---
 
